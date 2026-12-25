@@ -140,6 +140,30 @@ out:
 	return buf;
 }
 
+/*
+ * Map surface i. The driver never waits inside mmap(): while the engine is
+ * parked or another program holds it, the call fails with EAGAIN and the
+ * caller is to try again (ane_accel.h). Waking a parked engine takes tens of
+ * milliseconds. This runs on the main loop, so the wait ends after 250 ms and
+ * the caller does without the mapping.
+ */
+static void *map_surface(int fd, int i, size_t len, int prot)
+{
+	unsigned int left = 250000, wait = 1000;	/* us */
+
+	for (;;) {
+		void *p = mmap(NULL, len, prot, MAP_SHARED, fd, ANE_H16_MMAP_OFFSET(i));
+
+		if (p != MAP_FAILED || errno != EAGAIN || !left)
+			return p;
+		if (wait > left)
+			wait = left;
+		usleep(wait);
+		left -= wait;
+		wait = wait < 5000 ? wait * 2 : 10000;
+	}
+}
+
 /* The first ABI 3 ANE node; *chip gets its generation. */
 static int open_ane(uint32_t *chip)
 {
@@ -251,11 +275,9 @@ static void *ane_create(int width, int height, int threads)
 
 			a->in_map = (a->in_size + psz - 1) & ~(psz - 1);
 			a->out_map = (used + psz - 1) & ~(psz - 1);
-			in = mmap(NULL, a->in_map, PROT_READ | PROT_WRITE, MAP_SHARED, a->fd,
-				  ANE_H16_MMAP_OFFSET(0));
+			in = map_surface(a->fd, 0, a->in_map, PROT_READ | PROT_WRITE);
 			if (in != MAP_FAILED)
-				out = mmap(NULL, a->out_map, PROT_READ, MAP_SHARED, a->fd,
-					   ANE_H16_MMAP_OFFSET(1));
+				out = map_surface(a->fd, 1, a->out_map, PROT_READ);
 		}
 		if (out != MAP_FAILED) {
 			a->in = in;
