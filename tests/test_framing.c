@@ -334,6 +334,89 @@ static void test_tight_zoom_headroom(void)
 	CHECK(r.w.y + r.w.h >= (two[1].y + two[1].h) * 1080.0 - 1.0);
 }
 
+/* A face as YuNet boxes it, 3:4 in pixels of a 1920x1080 frame. */
+static struct cdn_face near_face(double x, double y, double h)
+{
+	return (struct cdn_face){ (float)x, (float)y, (float)(h * 0.75 * 1080 / 1920), (float)h, 0.95f };
+}
+
+/* Somebody at a desk: the shoulders no longer fit, the face with its headroom
+ * does. Auto zoom keeps the default zoom, or as much of it as shows the whole
+ * face, so there is room to follow. It used to open up to the full frame. */
+static void test_desk_distance(void)
+{
+	struct run r;
+	double prev = 0;
+	/* Farther than a desk nothing changes: the head-and-shoulders box fits. */
+	for (double h = 0.09; h < 0.165; h += 0.01) {
+		const struct cdn_face face = near_face(0.45, 0.25, h);
+		run_init(&r, 0);
+		for (unsigned i = 0; i < 180; i++) run_frame(&r, &face, 1, i);
+		double box = 1 / ((1 + r.f.p.hs_above + r.f.p.hs_below) * h * r.f.p.margin);
+		CHECK(fabs(log(1080 / r.w.h / box)) <= r.f.p.deadzone_zoom);
+	}
+	/* 40 to 49 % of the frame height is what was measured at a laptop. */
+	for (double h = 0.17; h < 0.495; h += 0.01) {
+		const struct cdn_face face = near_face(0.40, 0.30, h);
+		run_init(&r, 0);
+		for (unsigned i = 0; i < 180; i++) run_frame(&r, &face, 1, i);
+		CHECK(r.w.h < 1080 / 1.15 && r.w.h > 1080 / 1.5 - 1e-6);
+		CHECK(r.w.y <= face.y * 1080 + 0.5 && r.w.y + r.w.h >= (face.y + face.h) * 1080 - 0.5);
+		if (prev) CHECK(r.w.h >= prev - 1e-6); /* nearer never zooms in */
+		prev = r.w.h;
+	}
+	/* The person moves sideways: the picture follows. */
+	struct cdn_face face = near_face(0.25, 0.30, 0.44);
+	run_init(&r, 0);
+	for (unsigned i = 0; i < 180; i++) run_frame(&r, &face, 1, i);
+	const double left = r.w.x, size = r.w.w;
+	face.x = 0.55f;
+	for (unsigned i = 0; i < 180; i++) run_frame(&r, &face, 1, i);
+	CHECK(r.w.x > left + 0.15 * 1920 && fabs(r.w.w - size) < 1e-6);
+	/* No default zoom, no floor: such a camera still shows all it can. */
+	cdn_framer_init(&r.f, NULL, 1920, 1080, 1.0f, 3.0f, 1.0f, 0);
+	r.pts = 1000000000ull;
+	for (unsigned i = 0; i < 180; i++) run_frame(&r, &face, 1, i);
+	CHECK(r.w.w == 1920 && r.w.h == 1080);
+	/* Two people at the two ends of a desk: the width still opens the view. */
+	const struct cdn_face two[2] = { near_face(0.08, 0.35, 0.26), near_face(0.80, 0.35, 0.26) };
+	run_init(&r, 0);
+	for (unsigned i = 0; i < 180; i++) run_frame(&r, two, 2, i);
+	CHECK(r.w.x < 0.08 * 1920 && r.w.x + r.w.w > (0.80 + two[1].w) * 1920);
+}
+
+/* Near the camera the crop ends a little below the chin. Slow moves that stay
+ * inside the dead zones must not push the chin out, and noise must not shake it. */
+static void test_desk_dead_zones(void)
+{
+	struct run r;
+	for (double lean = 1.0; lean <= 1.13; lean += 0.01)
+		for (double drop = 0; drop <= 0.10; drop += 0.01) {
+			struct cdn_face face = near_face(0.40, 0.25, 0.42);
+			run_init(&r, 0);
+			for (unsigned i = 0; i < 120; i++) run_frame(&r, &face, 1, i);
+			face = near_face(0.40, 0.25 + drop, 0.42 * lean);
+			for (unsigned i = 0; i < 120; i++) run_frame(&r, &face, 1, i);
+			CHECK(r.w.y <= face.y * 1080 + 0.5);
+			CHECK(r.w.y + r.w.h >= (face.y + face.h) * 1080 - 0.5);
+		}
+	const struct cdn_face face = near_face(0.40, 0.25, 0.45);
+	run_init(&r, 0);
+	for (unsigned i = 0; i < 180; i++) run_frame(&r, &face, 1, i);
+	const struct cdn_window settled = r.w;
+	double moved = 0;
+	srand(7);
+	for (unsigned i = 0; i < 300; i++) {
+		struct cdn_face n = face;
+		n.x += ((rand() % 2001) - 1000) * 1e-5f; /* +-0.01 frame */
+		n.y += ((rand() % 2001) - 1000) * 1e-5f;
+		n.h *= 1 + ((rand() % 2001) - 1000) * 3e-5f; /* +-3 % */
+		run_frame(&r, &n, 1, i);
+		moved = fmax(moved, fabs(r.w.x - settled.x) + fabs(r.w.y - settled.y) + fabs(r.w.w - settled.w));
+	}
+	CHECK(moved == 0);
+}
+
 static void test_nonfinite_and_bounds(void)
 {
 	struct cdn_scaler s;
@@ -419,6 +502,8 @@ int main(void)
 	test_lost();
 	test_manual_and_limits();
 	test_tight_zoom_headroom();
+	test_desk_distance();
+	test_desk_dead_zones();
 	test_nonfinite_and_bounds();
 	if (failures) fprintf(stderr, "%d failures\n", failures);
 	return failures != 0;

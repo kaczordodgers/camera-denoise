@@ -100,8 +100,11 @@ face model (MIT, OpenCV model zoo, see `data/framing/README.md`) to
   second, on a thread of its own, so a frame never waits for the network.
 - The target is the union of all confident faces widened to head and shoulders,
   with the output's aspect ratio; automatic zoom stays within the board's
-  `framing-zoom-min`/`-max`. A non-zero `camera.zoom` fixes the zoom and keeps
-  the people centred (or the frame centre when nobody is seen).
+  `framing-zoom-min`/`-max`. Near the camera, where head and shoulders no longer
+  fit, it stays at `framing-zoom-default`, or as much of it as shows the whole
+  faces with their headroom, so there is room to follow. A non-zero
+  `camera.zoom` fixes the zoom and keeps the people centred (or the frame centre
+  when nobody is seen).
 - The window follows with a critically damped spring, speed limited and with a
   dead zone, so detector noise and small head movements do not move the
   picture and it never swings past the target. Two seconds without a face eases
